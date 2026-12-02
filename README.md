@@ -7,10 +7,19 @@ A full version of the manuscript's source code will be made available upon peer-
 Note: the source code is developed and tested on Linux platforms.
 
 ## Installation of dependencies
-Install dependencies using the following command:
+The pinned dependencies are legacy releases and are not compatible with Python 3.12. In particular, Matplotlib 3.4.3 fails to build on Python 3.12, and SciPy 1.4.1 requires NumPy below 1.24. After installing [uv](https://docs.astral.sh/uv/), use Python 3.8 in a virtual environment:
 
+```bash
+uv python install 3.8.20
+uv venv --python 3.8.20 .venv
+uv pip install --python .venv/bin/python -r requirements-lock.txt
+```
 
-pip3 install --user -r requirements.txt
+Regenerate the pip-compatible lockfile after changing dependencies with:
+
+```bash
+uv pip compile requirements.txt --python-version 3.8 --output-file requirements-lock.txt
+```
 
 ## MO regression example with 2 losses
 The following script runs MO regression as explained in the paper using the HV maximization approach for 2 MSE losses and saves the output figures in the folder "output_files/mo_regression".
