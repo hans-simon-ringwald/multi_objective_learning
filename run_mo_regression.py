@@ -4,7 +4,7 @@ import numpy as np
 from tqdm import tqdm
 
 from problems import mo_regression
-from mo_optimizers import linear_scalarization, hv_maximization, pareto_mtl, epo
+from mo_optimizers import linear_scalarization, hv_maximization, hv_consistency, pareto_mtl, epo
 from mo_optimizers.functions_evaluation import compute_hv_in_higher_dimensions as compute_hv
 
 
@@ -101,7 +101,9 @@ def dynamic_weight_optimization_per_sample(mo_opt, \
                                         net_list, net_optimizer_list, \
                                         loss_fn,\
                                         train_x, train_y,\
-                                        target_device):
+                                        target_device,\
+                                        consistency=None,\
+                                        step=0):
     # forward propagation
     outs = forward_propagation(net_list, net_optimizer_list, loss_fn,\
                                 train_x, train_y)
@@ -115,6 +117,14 @@ def dynamic_weight_optimization_per_sample(mo_opt, \
         dynamic_weights_per_sample[:, :, i_sample] = weights.permute(1,0)
 
     dynamic_weights_per_sample = dynamic_weights_per_sample.to(target_device)
+
+    if consistency is not None:
+        detached_losses = torch.stack(loss_torch_per_sample).permute(0, 2, 1)
+        detached_losses = detached_losses.detach().requires_grad_()
+        hv_weights = dynamic_weights_per_sample.permute(0, 2, 1)
+        dynamic_weights_per_sample = consistency.apply(
+            detached_losses, hv_weights, step
+        ).permute(0, 2, 1)
 
     # backward propagation
     for i_mo_sol in range(0, len(net_list)):
@@ -162,25 +172,55 @@ def run(mo_optimizer_name, target_device, cfg):
     n_mo_obj = cfg["n_mo_obj"]
     n_learning_iterations = cfg["n_learning_iterations"]    
 
+    consistency_level = cfg.get("hv_consistency_level", "off")
+    if consistency_level not in ("off", "order", "position"):
+        raise ValueError(
+            "hv_consistency_level must be 'off', 'order', or 'position'"
+        )
+    if consistency_level != "off" and mo_optimizer_name != "hv_maximization":
+        raise ValueError("HV consistency can only be used with hv_maximization")
+    if consistency_level != "off" and cfg["mo_mode"] != "per_sample":
+        raise ValueError("HV consistency requires mo_mode='per_sample'")
+
     # ---- initialize net_list, data, loss etc ----
     net_list, net_optimizer_list = initialize_net_and_optims(target_device, cfg)
     train_x, train_y, validation_x, validation_y = mo_regression.load_datasets(target_device, cfg)
     loss_fn = mo_regression.initialize_losses(cfg)
     mo_opt = initialize_mo_optimizer(mo_optimizer_name, target_device, cfg, net_list)
+    consistency = None
+    if consistency_level != "off":
+        consistency = hv_consistency.HvConsistency(
+            level=consistency_level,
+            n_mo_sol=n_mo_sol,
+            n_mo_obj=n_mo_obj,
+            ref_point=ref_point,
+            n_learning_iterations=n_learning_iterations,
+            max_weight=cfg.get("hv_consistency_lambda", 0.1),
+            warmup_fraction=cfg.get("hv_consistency_warmup_fraction", 0.1),
+            ramp_fraction=cfg.get("hv_consistency_ramp_fraction", 0.1),
+            refresh_interval=cfg.get("hv_consistency_refresh_interval", 500),
+            width_threshold=cfg.get("hv_consistency_width_threshold", 0.05),
+            ema_decay=cfg.get("hv_consistency_ema_decay", 0.99),
+        )
 
     # ---- training ----
     training_loss = []
     training_hv = []
+    training_consistency = []
     for niter in tqdm(range(n_learning_iterations), desc="iter"):
         if cfg["mo_mode"]=="per_sample":
             outs = dynamic_weight_optimization_per_sample(mo_opt, \
                                                         net_list, net_optimizer_list, \
                                                         loss_fn,\
                                                         train_x, train_y,\
-                                                        target_device)
+                                                        target_device,\
+                                                        consistency=consistency,\
+                                                        step=niter)
             
             _, loss_numpy, _, loss_numpy_per_sample = outs
             training_loss.append(loss_numpy)
+            if consistency is not None:
+                training_consistency.append(consistency.last_score)
             hv = 0.
             for i_sample in range(loss_numpy_per_sample.shape[0]):
                 hv += compute_hv(loss_numpy_per_sample[i_sample, :, :], ref_point)
@@ -227,6 +267,8 @@ def run(mo_optimizer_name, target_device, cfg):
                     "validation_loss": validation_loss,
                     "validation_hv": validation_hv
                     }
+    if consistency is not None:
+        output_dict["training_consistency"] = np.array(training_consistency)
     return output_dict
 
 

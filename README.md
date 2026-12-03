@@ -33,6 +33,26 @@ The following script runs MO regression as explained in the paper using the HV m
 
 mo_regression_3obj.py
 
+## HV consistency variant A
+The per-sample HV optimizer can optionally regularize network labeling while retaining its
+HV-derived loss weights. Set `hv_consistency_level` in the regression config to:
+
+- `"off"` to use the original HV optimizer (the default when the setting is omitted);
+- `"order"` for the two-objective adjacent-order penalty;
+- `"position"` for the soft relative-position EMA penalty (also used for three or more objectives).
+
+The two-objective example enables `"order"` and the three-objective example enables
+`"position"`. `hv_consistency_lambda` controls the maximum penalty weight (default `0.1`).
+Training warms up and ramps this weight by default; `hv_consistency_warmup_fraction`,
+`hv_consistency_ramp_fraction`, `hv_consistency_refresh_interval`,
+`hv_consistency_width_threshold`, and `hv_consistency_ema_decay` can override those settings.
+With consistency enabled, the returned `training_consistency` series records its width-weighted
+order violation or relative-position error each iteration, alongside `training_hv`; rerun with
+different lambda values to compare the HV-consistency trade-off.
+These consistency variants are hypotheses built on the paper's setup and have not been
+experimentally validated here. In particular, the trade-off coordinate is undefined when all
+objectives are exactly zero; the implementation suppresses its penalty on collapsed fronts.
+
 ## Neural style transfer
 Three content images without a source link in Table C2 (Deer, Dolomites, Sitojaure) are available in "style_transfer/content_images".
 

@@ -24,6 +24,8 @@ if __name__ == '__main__':
     cfg["n_mo_obj"] = 2
     cfg["n_mo_sol"] = 5
     cfg["loss_names"] = ["MSELoss", "MSELoss"]
+    cfg["hv_consistency_level"] = "order"
+    cfg["hv_consistency_lambda"] = 0.1
 
     # ---- training with dynamic loss minimization ----
     mo_optimizer_name = "hv_maximization" # options: "hv_maximization" "linear_scalarization" "epo" "pareto_mtl"
