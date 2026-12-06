@@ -73,6 +73,36 @@ class Net(nn.Module):
         return(model_out)
 
 
+class ConditionedNet(nn.Module):
+    """One network whose trade-off position is conditioned by learned endpoints."""
+
+    def __init__(self, n_intermediate_layers=2, n_neurons=100, embedding_dim=16):
+        super().__init__()
+        self.embedding_dim = embedding_dim
+        self.embedding0 = nn.Parameter(torch.zeros(embedding_dim))
+        self.embedding1 = nn.Parameter(torch.randn(embedding_dim) * 0.1)
+
+        cur_features = 1 + embedding_dim
+        layer_list = []
+        for _ in range(n_intermediate_layers):
+            layer_list.append(nn.Linear(cur_features, n_neurons))
+            cur_features = n_neurons
+
+        self.layer_list = nn.ModuleList(layer_list)
+        self.linear_out = nn.Linear(cur_features, 1)
+
+    def forward(self, inputs, alpha):
+        alpha = torch.as_tensor(alpha, dtype=inputs.dtype, device=inputs.device)
+        alpha = alpha.clamp(0.0, 1.0)
+        embedding = (1.0 - alpha) * self.embedding0 + alpha * self.embedding1
+        if inputs.dim() == 2:
+            embedding = embedding.view(1, -1).expand(inputs.shape[0], -1)
+        outs = torch.cat((inputs, embedding), dim=-1)
+        for layer in self.layer_list:
+            outs = F.relu(layer(outs))
+        return self.linear_out(outs)
+
+
 class ScaledMSELoss(nn.Module):
     """mse loss scaled by 0.01"""
     def __init__(self, reduction='none'):

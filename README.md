@@ -53,6 +53,25 @@ These consistency variants are hypotheses built on the paper's setup and have no
 experimentally validated here. In particular, the trade-off coordinate is undefined when all
 objectives are exactly zero; the implementation suppresses its penalty on collapsed fronts.
 
+## Variant B
+Set `mo_variant = "B"` to replace independent solution networks with one
+`ConditionedNet`. The network receives a learned interpolation
+`e(alpha) = (1-alpha) * e0 + alpha * e1` for each of the `n_mo_sol` positions.
+The 2D and 3D regression scripts enable Variant B by default.
+
+Variant B uses per-sample training. `variant_b_embedding_dim` controls the learned
+embedding size (default `16`). Level 0 (`hv_consistency_level = "order"`) or Level 1
+(`"position"`) consistency can still be used as a safeguard.
+
+The scripts save a restart-ready result and model checkpoint at
+`output_files/mo_regression/variant_b_2d_output.pt` or
+`variant_b_3d_output.pt`. Reload one with:
+
+```python
+checkpoint = torch.load("output_files/mo_regression/variant_b_2d_output.pt")
+output_dict = checkpoint["output_dict"]
+```
+
 ## Neural style transfer
 Three content images without a source link in Table C2 (Deer, Dolomites, Sitojaure) are available in "style_transfer/content_images".
 

@@ -31,9 +31,24 @@ def sanity_check(val, min_val=0, max_val=np.infty):
 
 def initialize_net_and_optims(target_device, cfg):
     n_mo_sol = cfg["n_mo_sol"]
+    mo_variant = cfg.get("mo_variant", "A")
 
     net_list = []
     net_optimizer_list = []
+    if mo_variant == "B":
+        net = mo_regression.ConditionedNet(
+            embedding_dim=cfg.get("variant_b_embedding_dim", 16)
+        )
+        net.to(target_device)
+        net_list.append(net)
+        net_optimizer = torch.optim.Adam(
+            net.parameters(), lr=cfg["lr"], betas=cfg["betas"]
+        )
+        net_optimizer_list.append(net_optimizer)
+        return net_list, net_optimizer_list
+    if mo_variant != "A":
+        raise ValueError("mo_variant must be 'A' or 'B'")
+
     for i_mo_sol in range(0, n_mo_sol):
         net_list.append(mo_regression.Net())
         net_list[i_mo_sol].to(target_device)
@@ -97,6 +112,35 @@ def forward_propagation(net_list, net_optimizer_list, loss_fn, inputs, targets):
     return loss_torch, loss_numpy, loss_torch_per_sample, loss_numpy_per_sample
 
 
+def forward_propagation_variant_b(net, net_optimizer, loss_fn, inputs, targets, n_mo_sol):
+    net_optimizer.zero_grad()
+
+    loss_torch = []
+    loss_numpy = []
+    loss_torch_per_sample = []
+    loss_numpy_per_sample = []
+    alphas = torch.linspace(
+        0.0, 1.0, n_mo_sol, dtype=inputs.dtype, device=inputs.device
+    )
+
+    for alpha in alphas:
+        Y_hat = net(inputs, alpha)
+        loss_per_sample = loss_fn(Y_hat, targets)
+
+        loss_torch_per_sample.append(loss_per_sample)
+        loss_numpy_per_sample.append(loss_per_sample.cpu().detach().numpy())
+
+        loss_mean = torch.mean(loss_per_sample, dim=1)
+        loss_torch.append(loss_mean)
+        loss_numpy.append(loss_mean.cpu().detach().numpy())
+
+    loss_numpy = np.array(loss_numpy).T
+    loss_numpy_per_sample = np.array(loss_numpy_per_sample).transpose(2, 1, 0)
+
+    sanity_check(loss_numpy)
+    return loss_torch, loss_numpy, loss_torch_per_sample, loss_numpy_per_sample
+
+
 def dynamic_weight_optimization_per_sample(mo_opt, \
                                         net_list, net_optimizer_list, \
                                         loss_fn,\
@@ -131,6 +175,59 @@ def dynamic_weight_optimization_per_sample(mo_opt, \
         dynamic_loss = torch.mean(torch.sum(dynamic_weights_per_sample[i_mo_sol, :, :] * loss_torch_per_sample[i_mo_sol], dim=0))
         dynamic_loss.backward()
         net_optimizer_list[i_mo_sol].step()
+
+    return outs
+
+
+def dynamic_weight_optimization_variant_b_per_sample(
+    mo_opt,
+    net,
+    net_optimizer,
+    loss_fn,
+    train_x,
+    train_y,
+    target_device,
+    n_mo_sol,
+    consistency=None,
+    step=0,
+):
+    outs = forward_propagation_variant_b(
+        net,
+        net_optimizer,
+        loss_fn,
+        train_x,
+        train_y,
+        n_mo_sol,
+    )
+    _, _, loss_torch_per_sample, loss_numpy_per_sample = outs
+    n_samples, n_mo_obj, n_mo_sol = loss_numpy_per_sample.shape
+
+    dynamic_weights_per_sample = torch.ones(
+        n_mo_sol, n_mo_obj, n_samples, device=target_device
+    )
+    for i_sample in range(n_samples):
+        weights = mo_opt.compute_weights(loss_numpy_per_sample[i_sample, :, :])
+        dynamic_weights_per_sample[:, :, i_sample] = weights.permute(1, 0)
+
+    if consistency is not None:
+        detached_losses = torch.stack(loss_torch_per_sample).permute(0, 2, 1)
+        detached_losses = detached_losses.detach().requires_grad_()
+        hv_weights = dynamic_weights_per_sample.permute(0, 2, 1)
+        dynamic_weights_per_sample = consistency.apply(
+            detached_losses, hv_weights, step
+        ).permute(0, 2, 1)
+
+    conditioned_loss = 0.0
+    for i_mo_sol in range(n_mo_sol):
+        conditioned_loss = conditioned_loss + torch.mean(
+            torch.sum(
+                dynamic_weights_per_sample[i_mo_sol, :, :]
+                * loss_torch_per_sample[i_mo_sol],
+                dim=0,
+            )
+        )
+    conditioned_loss.backward()
+    net_optimizer.step()
 
     return outs
 
@@ -171,6 +268,11 @@ def run(mo_optimizer_name, target_device, cfg):
     n_mo_sol = cfg["n_mo_sol"]
     n_mo_obj = cfg["n_mo_obj"]
     n_learning_iterations = cfg["n_learning_iterations"]    
+    mo_variant = cfg.get("mo_variant", "A")
+    if mo_variant not in ("A", "B"):
+        raise ValueError("mo_variant must be 'A' or 'B'")
+    if mo_variant == "B" and cfg["mo_mode"] != "per_sample":
+        raise ValueError("Variant B requires mo_mode='per_sample'")
 
     consistency_level = cfg.get("hv_consistency_level", "off")
     if consistency_level not in ("off", "order", "position"):
@@ -209,13 +311,27 @@ def run(mo_optimizer_name, target_device, cfg):
     training_consistency = []
     for niter in tqdm(range(n_learning_iterations), desc="iter"):
         if cfg["mo_mode"]=="per_sample":
-            outs = dynamic_weight_optimization_per_sample(mo_opt, \
-                                                        net_list, net_optimizer_list, \
-                                                        loss_fn,\
-                                                        train_x, train_y,\
-                                                        target_device,\
-                                                        consistency=consistency,\
-                                                        step=niter)
+            if mo_variant == "B":
+                outs = dynamic_weight_optimization_variant_b_per_sample(
+                    mo_opt,
+                    net_list[0],
+                    net_optimizer_list[0],
+                    loss_fn,
+                    train_x,
+                    train_y,
+                    target_device,
+                    n_mo_sol,
+                    consistency=consistency,
+                    step=niter,
+                )
+            else:
+                outs = dynamic_weight_optimization_per_sample(mo_opt, \
+                                                            net_list, net_optimizer_list, \
+                                                            loss_fn,\
+                                                            train_x, train_y,\
+                                                            target_device,\
+                                                            consistency=consistency,\
+                                                            step=niter)
             
             _, loss_numpy, _, loss_numpy_per_sample = outs
             training_loss.append(loss_numpy)
@@ -246,12 +362,21 @@ def run(mo_optimizer_name, target_device, cfg):
 
     validation_output = []
     validation_loss = []
-    for i_mo_sol in range(len(net_list)):
-        Y_hat = net_list[i_mo_sol](validation_x)
-        loss = loss_fn(Y_hat, validation_y) #n_mo_obj * n_samples
-        
-        validation_output.append(Y_hat.view(-1).cpu().detach().numpy())
-        validation_loss.append(loss.cpu().detach().numpy())
+    if mo_variant == "B":
+        validation_alphas = torch.linspace(
+            0.0, 1.0, n_mo_sol, dtype=validation_x.dtype, device=validation_x.device
+        )
+        for alpha in validation_alphas:
+            Y_hat = net_list[0](validation_x, alpha)
+            loss = loss_fn(Y_hat, validation_y)
+            validation_output.append(Y_hat.view(-1).cpu().detach().numpy())
+            validation_loss.append(loss.cpu().detach().numpy())
+    else:
+        for i_mo_sol in range(len(net_list)):
+            Y_hat = net_list[i_mo_sol](validation_x)
+            loss = loss_fn(Y_hat, validation_y)
+            validation_output.append(Y_hat.view(-1).cpu().detach().numpy())
+            validation_loss.append(loss.cpu().detach().numpy())
 
     validation_output = np.array(validation_output) #n_mo_sol * n_samples
     validation_loss = np.array(validation_loss).transpose(2,1,0)   #n_samples * n_mo_obj * n_mo_sol
@@ -269,6 +394,16 @@ def run(mo_optimizer_name, target_device, cfg):
                     }
     if consistency is not None:
         output_dict["training_consistency"] = np.array(training_consistency)
+    if cfg.get("save_output"):
+        output_path = cfg["save_output"]
+        output_dir = os.path.dirname(output_path)
+        if output_dir:
+            os.makedirs(output_dir, exist_ok=True)
+        torch.save({
+            "output_dict": output_dict,
+            "net_state_dicts": [net.state_dict() for net in net_list],
+            "cfg": cfg,
+        }, output_path)
     return output_dict
 
 

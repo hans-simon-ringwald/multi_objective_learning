@@ -24,8 +24,11 @@ if __name__ == '__main__':
     cfg["n_mo_obj"] = 3
     cfg["n_mo_sol"] = 5
     cfg["loss_names"] = ["MSELoss", "MSELoss", "MSELoss"]
+    cfg["mo_variant"] = "B"
+    cfg["variant_b_embedding_dim"] = 16
     cfg["hv_consistency_level"] = "position"
     cfg["hv_consistency_lambda"] = 0.1
+    cfg["save_output"] = os.path.join(output_folder, "variant_b_3d_output.pt")
 
     # ---- training with dynamic loss minimization ----
     mo_optimizer_name = "hv_maximization"
