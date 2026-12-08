@@ -1,13 +1,27 @@
-from run_mo_regression import *
-from plotting import *
+import argparse
+import os
+import torch
+
+from run_mo_regression import load_result_snapshot, run, save_result_snapshot
+from plotting import (
+    plot_mo_regression_predictions,
+    plot_os_pareto_fronts,
+    plot_training_process,
+)
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--plot-saved",
+        nargs="?",
+        const="",
+        metavar="SNAPSHOT",
+        help="replot the latest saved run, or a specified .npz snapshot, without training",
+    )
+    args = parser.parse_args()
+
     output_folder = "output_files/mo_regression"
     os.makedirs(output_folder, exist_ok=True)
-    if torch.cuda.is_available():
-        target_device = "cuda:0"
-    else:
-        target_device = "cpu"
 
     cfg = {}
     cfg["mo_mode"] = "per_sample"
@@ -27,7 +41,15 @@ if __name__ == '__main__':
 
     # ---- training with dynamic loss minimization ----
     mo_optimizer_name = "hv_maximization"
-    output_dict = run(mo_optimizer_name, target_device, cfg)
+    if args.plot_saved is None:
+        target_device = "cuda:0" if torch.cuda.is_available() else "cpu"
+        output_dict = run(mo_optimizer_name, target_device, cfg)
+        snapshot_path = save_result_snapshot(output_dict, cfg, output_folder)
+        print("Saved results to {}".format(snapshot_path))
+    else:
+        cfg, output_dict = load_result_snapshot(
+            output_folder, cfg["n_mo_obj"], args.plot_saved or None
+        )
 
     # ---- plot output ----
     plot_training_process(cfg, output_dict, output_folder)

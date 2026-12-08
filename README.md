@@ -33,6 +33,15 @@ The following script runs MO regression as explained in the paper using the HV m
 
 mo_regression_3obj.py
 
+Each run also saves a compressed result snapshot; the five most recent runs per objective count are kept. Recreate the plots from the latest snapshot without training:
+
+```bash
+python mo_regression_2obj.py --plot-saved
+python mo_regression_3obj.py --plot-saved
+```
+
+Pass a snapshot path after `--plot-saved` to replot a specific run. The figures include separate training-loss plots per objective, training/validation loss curves, and predictions for both the training and held-out validation samples.
+
 ## Neural style transfer
 Three content images without a source link in Table C2 (Deer, Dolomites, Sitojaure) are available in "style_transfer/content_images".
 

@@ -1,4 +1,7 @@
 import os
+import glob
+import json
+from datetime import datetime
 import torch
 import numpy as np
 from tqdm import tqdm
@@ -6,6 +9,61 @@ from tqdm import tqdm
 from problems import mo_regression
 from mo_optimizers import linear_scalarization, hv_maximization, pareto_mtl, epo
 from mo_optimizers.functions_evaluation import compute_hv_in_higher_dimensions as compute_hv
+
+
+def evaluate_mean_losses(net_list, loss_fn, inputs, targets):
+    losses = []
+    with torch.no_grad():
+        for net in net_list:
+            loss = loss_fn(net(inputs), targets)
+            losses.append(torch.mean(loss, dim=1).cpu().numpy())
+    return np.stack(losses, axis=1)
+
+
+def save_result_snapshot(output_dict, cfg, output_folder, keep=5):
+    os.makedirs(output_folder, exist_ok=True)
+    n_mo_obj = cfg["n_mo_obj"]
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    snapshot_path = os.path.join(
+        output_folder, "{}d_results_{}.npz".format(n_mo_obj, timestamp)
+    )
+    snapshot_data = {
+        key: np.asarray(value) for key, value in output_dict.items()
+    }
+    snapshot_data["cfg_json"] = np.asarray(json.dumps(cfg))
+    np.savez_compressed(snapshot_path, **snapshot_data)
+
+    snapshots = sorted(
+        glob.glob(os.path.join(output_folder, "{}d_results_*.npz".format(n_mo_obj))),
+        key=os.path.getmtime,
+        reverse=True,
+    )
+    for old_snapshot in snapshots[keep:]:
+        os.remove(old_snapshot)
+    return snapshot_path
+
+
+def load_result_snapshot(output_folder, n_mo_obj, snapshot_path=None):
+    if not snapshot_path:
+        snapshots = sorted(
+            glob.glob(os.path.join(output_folder, "{}d_results_*.npz".format(n_mo_obj))),
+            key=os.path.getmtime,
+            reverse=True,
+        )
+        if not snapshots:
+            raise FileNotFoundError(
+                "No saved {}-objective results found in {}".format(n_mo_obj, output_folder)
+            )
+        snapshot_path = snapshots[0]
+
+    with np.load(snapshot_path, allow_pickle=False) as snapshot:
+        cfg = json.loads(str(snapshot["cfg_json"]))
+        output_dict = {
+            key: snapshot[key]
+            for key in snapshot.files
+            if key != "cfg_json"
+        }
+    return cfg, output_dict
 
 
 def validate_config(mo_optimizer_name, cfg):
@@ -171,7 +229,12 @@ def run(mo_optimizer_name, target_device, cfg):
     # ---- training ----
     training_loss = []
     training_hv = []
+    validation_loss_over_time = []
     for niter in tqdm(range(n_learning_iterations), desc="iter"):
+        validation_loss_over_time.append(
+            evaluate_mean_losses(net_list, loss_fn, validation_x, validation_y)
+        )
+
         if cfg["mo_mode"]=="per_sample":
             outs = dynamic_weight_optimization_per_sample(mo_opt, \
                                                         net_list, net_optimizer_list, \
@@ -199,6 +262,7 @@ def run(mo_optimizer_name, target_device, cfg):
 
     training_loss = np.array(training_loss)  #n_learning_iterations * n_mo_obj * n_mo_sol
     training_hv = np.array(training_hv)  #n_learning_iterations
+    validation_loss_over_time = np.array(validation_loss_over_time)
 
     # ---- validation ----
     for net in net_list:
@@ -206,13 +270,18 @@ def run(mo_optimizer_name, target_device, cfg):
 
     validation_output = []
     validation_loss = []
+    training_output = []
     for i_mo_sol in range(len(net_list)):
-        Y_hat = net_list[i_mo_sol](validation_x)
-        loss = loss_fn(Y_hat, validation_y) #n_mo_obj * n_samples
+        with torch.no_grad():
+            train_prediction = net_list[i_mo_sol](train_x)
+            Y_hat = net_list[i_mo_sol](validation_x)
+            loss = loss_fn(Y_hat, validation_y) #n_mo_obj * n_samples
         
+        training_output.append(train_prediction.view(-1).cpu().numpy())
         validation_output.append(Y_hat.view(-1).cpu().detach().numpy())
         validation_loss.append(loss.cpu().detach().numpy())
 
+    training_output = np.array(training_output)
     validation_output = np.array(validation_output) #n_mo_sol * n_samples
     validation_loss = np.array(validation_loss).transpose(2,1,0)   #n_samples * n_mo_obj * n_mo_sol
     validation_loss_mean = validation_loss.mean(axis=0)
@@ -221,6 +290,10 @@ def run(mo_optimizer_name, target_device, cfg):
     output_dict = {"mo_optimizer_name": mo_optimizer_name,
                     "training_loss": training_loss,
                     "training_hv": training_hv,
+                    "validation_loss_over_time": validation_loss_over_time,
+                    "training_data_x": train_x.view(-1).cpu().numpy(),
+                    "training_data_y": train_y.view(-1, n_mo_obj).cpu().numpy(),
+                    "training_output": training_output,
                     "validation_data_x": validation_x.view(-1).cpu().numpy(),
                     "validation_data_y": validation_y.view(-1, n_mo_obj).cpu().numpy(),
                     "validation_output": validation_output,
