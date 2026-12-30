@@ -112,7 +112,13 @@ def initialize_mo_optimizer(mo_optimizer_name, target_device, cfg, net_list):
     if mo_optimizer_name == "linear_scalarization":
         mo_opt = linear_scalarization.LinearScalarization(n_mo_sol, n_mo_obj)
     elif mo_optimizer_name == "hv_maximization":
-        mo_opt = hv_maximization.HvMaximization(n_mo_sol, n_mo_obj, ref_point)
+        mo_opt = hv_maximization.HvMaximization(
+            n_mo_sol,
+            n_mo_obj,
+            ref_point,
+            archive_size=cfg.get("hv_archive_size", 0),
+            archive_margin=cfg.get("hv_archive_margin", 0.1),
+        )
     elif mo_optimizer_name == "pareto_mtl":
         mo_opt = pareto_mtl.ParetoMTL(n_mo_sol, n_mo_obj, device=target_device)
     elif mo_optimizer_name == "epo":
@@ -230,10 +236,30 @@ def run(mo_optimizer_name, target_device, cfg):
     training_loss = []
     training_hv = []
     validation_loss_over_time = []
+    archive_iterations = []
+    archive_reference_points = []
+    archive_enabled = bool(cfg.get("hv_checkpoint_archive", False))
+    archive_interval = int(cfg.get("hv_archive_interval", 100))
+    if archive_interval <= 0:
+        raise ValueError("hv_archive_interval must be a positive integer")
     for niter in tqdm(range(n_learning_iterations), desc="iter"):
-        validation_loss_over_time.append(
-            evaluate_mean_losses(net_list, loss_fn, validation_x, validation_y)
+        validation_checkpoint = evaluate_mean_losses(
+            net_list, loss_fn, validation_x, validation_y
         )
+        validation_loss_over_time.append(validation_checkpoint)
+        if (archive_enabled and mo_optimizer_name == "hv_maximization"
+                and niter % archive_interval == 0):
+            mo_opt.update_archive(validation_checkpoint)
+            archive_iterations.append(niter)
+            archive_values = np.concatenate(
+                (validation_checkpoint, mo_opt.archive_points()),
+                axis=1
+            )
+            archive_ref = (
+                1.0 + float(cfg.get("hv_archive_margin", 0.1))
+            ) * np.max(archive_values, axis=1)
+            archive_ref = np.maximum(np.asarray(ref_point), archive_ref)
+            archive_reference_points.append(archive_ref)
 
         if cfg["mo_mode"]=="per_sample":
             outs = dynamic_weight_optimization_per_sample(mo_opt, \
@@ -300,6 +326,14 @@ def run(mo_optimizer_name, target_device, cfg):
                     "validation_loss": validation_loss,
                     "validation_hv": validation_hv
                     }
+    if archive_enabled and mo_optimizer_name == "hv_maximization":
+        output_dict["hv_archive_points"] = mo_opt.archive_points()
+        output_dict["hv_archive_iterations"] = np.asarray(
+            archive_iterations, dtype=int
+        )
+        output_dict["hv_archive_reference_points"] = np.asarray(
+            archive_reference_points
+        )
     return output_dict
 
 
