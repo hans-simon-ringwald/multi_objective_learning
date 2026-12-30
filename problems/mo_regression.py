@@ -73,6 +73,40 @@ class Net(nn.Module):
         return(model_out)
 
 
+class SharedTrunkNet(nn.Module):
+    """Shared feature trunk with one linear output head per objective."""
+    def __init__(
+        self,
+        n_intermediate_layers=2,
+        n_neurons=100,
+        n_outputs=2,
+        n_mo_obj=None,
+    ):
+        super().__init__()
+        if n_mo_obj is not None:
+            n_outputs = n_mo_obj
+        if n_outputs < 1:
+            raise ValueError("n_outputs must be at least 1")
+
+        cur_features = 1
+        layer_list = []
+        for _ in range(n_intermediate_layers):
+            layer_list.append(torch.nn.Linear(cur_features, n_neurons))
+            cur_features = n_neurons
+
+        self.layer_list = nn.ModuleList(layer_list)
+        self.heads = nn.ModuleList([
+            torch.nn.Linear(cur_features, 1) for _ in range(n_outputs)
+        ])
+        self.linear_heads = self.heads
+
+    def forward(self, inputs):
+        features = inputs
+        for layer in self.layer_list:
+            features = F.relu(layer(features))
+        return torch.cat([head(features) for head in self.heads], dim=1)
+
+
 class ScaledMSELoss(nn.Module):
     """mse loss scaled by 0.01"""
     def __init__(self, reduction='none'):
@@ -113,7 +147,11 @@ class Loss(nn.Module):
         target = target.to(inputs.device)
         out_list = []
         for i, loss_fn in enumerate(self.loss_list):
-            out = loss_fn(inputs, target[:, i][:, None])
+            if inputs.dim() == 2 and inputs.shape[1] > 1:
+                objective_input = inputs[:, i][:, None]
+            else:
+                objective_input = inputs
+            out = loss_fn(objective_input, target[:, i][:, None])
             out_list.append(out.view(-1))
 
         out = torch.stack(out_list, dim=0)

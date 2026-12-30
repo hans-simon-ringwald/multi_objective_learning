@@ -67,6 +67,14 @@ def load_result_snapshot(output_folder, n_mo_obj, snapshot_path=None):
 
 
 def validate_config(mo_optimizer_name, cfg):
+    model_type = cfg.get("model_type", "independent")
+    if model_type not in ("independent", "shared_trunk"):
+        raise ValueError(
+            "unknown model_type '{}'; expected 'independent' or 'shared_trunk'".format(
+                model_type
+            )
+        )
+
     # conflict b/w mo_optimizer_name and mo_mode
     if mo_optimizer_name in ['pareto_mtl', 'epo'] and \
         cfg["mo_mode"] == "per_sample":
@@ -89,11 +97,16 @@ def sanity_check(val, min_val=0, max_val=np.infty):
 
 def initialize_net_and_optims(target_device, cfg):
     n_mo_sol = cfg["n_mo_sol"]
+    model_type = cfg.get("model_type", "independent")
 
     net_list = []
     net_optimizer_list = []
     for i_mo_sol in range(0, n_mo_sol):
-        net_list.append(mo_regression.Net())
+        if model_type == "shared_trunk":
+            net = mo_regression.SharedTrunkNet(n_outputs=cfg["n_mo_obj"])
+        else:
+            net = mo_regression.Net()
+        net_list.append(net)
         net_list[i_mo_sol].to(target_device)
         
         net_optimizer = torch.optim.Adam(net_list[i_mo_sol].parameters(), lr=cfg["lr"], betas=cfg["betas"])
@@ -215,6 +228,7 @@ def dynamic_weight_optimization_average(mo_opt, \
 
 def run(mo_optimizer_name, target_device, cfg):
     validate_config(mo_optimizer_name, cfg)
+    model_type = cfg.get("model_type", "independent")
     ref_point = cfg["ref_point"]
     n_mo_sol = cfg["n_mo_sol"]
     n_mo_obj = cfg["n_mo_obj"]
@@ -276,9 +290,13 @@ def run(mo_optimizer_name, target_device, cfg):
             train_prediction = net_list[i_mo_sol](train_x)
             Y_hat = net_list[i_mo_sol](validation_x)
             loss = loss_fn(Y_hat, validation_y) #n_mo_obj * n_samples
-        
-        training_output.append(train_prediction.view(-1).cpu().numpy())
-        validation_output.append(Y_hat.view(-1).cpu().detach().numpy())
+
+        if model_type == "shared_trunk":
+            training_output.append(train_prediction.cpu().numpy())
+            validation_output.append(Y_hat.cpu().detach().numpy())
+        else:
+            training_output.append(train_prediction.view(-1).cpu().numpy())
+            validation_output.append(Y_hat.view(-1).cpu().detach().numpy())
         validation_loss.append(loss.cpu().detach().numpy())
 
     training_output = np.array(training_output)

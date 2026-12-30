@@ -107,7 +107,10 @@ def _plot_regression_predictions(cfg, output_dict, output_folder, dataset):
     sort_indices = np.argsort(inputs)
     inputs = inputs[sort_indices]
     targets = targets[sort_indices]
-    predictions = predictions[:, sort_indices]
+    if predictions.ndim == 3:
+        predictions = predictions[:, sort_indices, :]
+    else:
+        predictions = predictions[:, sort_indices]
     selected_samples = np.linspace(
         0, len(inputs) - 1, min(len(inputs), 25), dtype=int
     )
@@ -125,20 +128,37 @@ def _plot_regression_predictions(cfg, output_dict, output_folder, dataset):
         )
 
     for i_mo_sol in range(n_mo_sol):
-        ax.scatter(
-            inputs,
-            predictions[i_mo_sol],
-            color=colors(i_mo_sol),
-            s=12,
-            alpha=0.45,
-        )
-        ax.scatter(
-            inputs[selected_samples],
-            predictions[i_mo_sol, selected_samples],
-            color=colors(i_mo_sol),
-            s=35,
-            label="Net {}".format(i_mo_sol + 1),
-        )
+        if predictions.ndim == 3:
+            for i_obj in range(n_mo_obj):
+                ax.scatter(
+                    inputs,
+                    predictions[i_mo_sol, :, i_obj],
+                    color=colors(i_mo_sol),
+                    s=12,
+                    alpha=0.45,
+                )
+                ax.scatter(
+                    inputs[selected_samples],
+                    predictions[i_mo_sol, selected_samples, i_obj],
+                    color=colors(i_mo_sol),
+                    s=35,
+                    label="Net {} objective {}".format(i_mo_sol + 1, i_obj + 1),
+                )
+        else:
+            ax.scatter(
+                inputs,
+                predictions[i_mo_sol],
+                color=colors(i_mo_sol),
+                s=12,
+                alpha=0.45,
+            )
+            ax.scatter(
+                inputs[selected_samples],
+                predictions[i_mo_sol, selected_samples],
+                color=colors(i_mo_sol),
+                s=35,
+                label="Net {}".format(i_mo_sol + 1),
+            )
 
     split_title = "Training" if dataset == "training" else "Validation (held-out)"
     ax.set_title("{} sample predictions".format(split_title))

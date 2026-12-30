@@ -18,6 +18,17 @@ if __name__ == '__main__':
         metavar="SNAPSHOT",
         help="replot the latest saved run, or a specified .npz snapshot, without training",
     )
+    parser.add_argument(
+        "--model-type",
+        choices=("independent", "shared_trunk"),
+        default="independent",
+        help="network architecture (default: independent)",
+    )
+    parser.add_argument(
+        "--iterations",
+        type=int,
+        help="override the number of learning iterations",
+    )
     args = parser.parse_args()
 
     output_folder = "output_files/mo_regression"
@@ -38,6 +49,9 @@ if __name__ == '__main__':
     cfg["n_mo_obj"] = 2
     cfg["n_mo_sol"] = 5
     cfg["loss_names"] = ["MSELoss", "MSELoss"]
+    cfg["model_type"] = args.model_type
+    if args.iterations is not None:
+        cfg["n_learning_iterations"] = args.iterations
 
     # ---- training with dynamic loss minimization ----
     mo_optimizer_name = "hv_maximization" # options: "hv_maximization" "linear_scalarization" "epo" "pareto_mtl"
